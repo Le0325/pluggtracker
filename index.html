@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0a0f1c">
+<title>Pluggtracker</title>
+<link rel="icon" type="image/svg+xml" href="icon.svg">
+<link rel="manifest" href="manifest.json">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=JetBrains+Mono:wght@600;700&display=swap">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <div class="top-in">
+    <a class="brand" href="#vecka" aria-label="Pluggtracker, till veckan">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="2" width="26" height="28" rx="7" fill="#1f2a44" stroke="#2f3c5a"/><circle cx="16" cy="13" r="7.5" fill="#0a0f1c" stroke="#e9eef8" stroke-width="2"/><path d="M16 9v4.4l2.8 1.8" stroke="#e9eef8" stroke-width="2" stroke-linecap="round" fill="none"/><rect x="8" y="23.5" width="9" height="3" rx="1.5" fill="#338ced"/><rect x="18.5" y="23.5" width="5.5" height="3" rx="1.5" fill="#e76624"/></svg>
+      <span>Pluggtracker</span>
+    </a>
+    <nav class="tabs" id="tabs" aria-label="Vyer">
+      <a href="#vecka" data-v="vecka">Vecka</a>
+      <a href="#kompisar" data-v="kompisar">Kompisar</a>
+      <a href="#statistik" data-v="statistik">Statistik</a>
+      <a href="#veckor" data-v="veckor">Veckor</a>
+      <a href="#avslutade" data-v="avslutade">Avslutade</a>
+    </nav>
+    <div class="top-acts">
+      <button class="acct-btn" type="button" id="acct-btn" data-do="account" aria-label="Konto och molnsynk">
+        <span class="acct-dot" id="acct-dot"></span>
+        <span id="acct-label">Logga in</span>
+      </button>
+      <button class="ib" type="button" data-do="settings" aria-label="Inställningar och backup">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></svg>
+      </button>
+    </div>
+  </div>
+</header>
+<div id="banner"></div>
+<main id="main" class="wrap"><div class="loading"><p>Laddar din tracker …</p></div></main>
+<footer class="foot wrap" id="foot"></footer>
+<div id="runbar" class="runbar" hidden></div>
+<div id="modal" class="modal" hidden></div>
+<div id="menu" class="menu" role="menu" hidden></div>
+<div id="tip" class="tip" role="tooltip" hidden></div>
+<div id="toasts" class="toasts" aria-live="polite"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
