@@ -1,5 +1,4 @@
-// Fyll i dina egna Supabase-uppgifter här (Project Settings -> API i Supabase).
-// Anon-nyckeln är avsedd att ligga i frontend (säkerheten sköts av Row Level Security i schema.sql).
-// Lämna tomt om du bara vill köra lokalt i webbläsaren.
-export const SUPABASE_URL = '';
-export const SUPABASE_ANON_KEY = '';
+// Supabase-uppgifter för Pluggtracker (Project Settings -> API Keys i Supabase).
+// Publishable/anon-nyckeln är avsedd för frontend; säkerheten sköts av Row Level Security i schema.sql.
+export const SUPABASE_URL = 'https://yklltlilczlcefedqgil.supabase.co';
+export const SUPABASE_ANON_KEY = 'sb_publishable_4uRxvKv8l9EmJ4YEWdu-sw_aiNx14hN';
