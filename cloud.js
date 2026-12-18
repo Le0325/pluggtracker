@@ -1,6 +1,6 @@
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 
-const SUPABASE_CDN = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+const SUPABASE_CDN = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
 
 export function isConfigured() {
   return Boolean(SUPABASE_URL && SUPABASE_URL.trim() && SUPABASE_ANON_KEY && SUPABASE_ANON_KEY.trim());
@@ -14,7 +14,7 @@ export function createCloudClient() {
   let flying = false;
   let queued = null;
 
-  async function init(onAuthChange) {
+  async function init(onAuthChange, onRecovery) {
     if (!isConfigured()) return { configured: false, user: null };
     const mod = await import(SUPABASE_CDN);
     sb = mod.createClient(SUPABASE_URL.trim(), SUPABASE_ANON_KEY.trim(), {
@@ -24,11 +24,14 @@ export function createCloudClient() {
     if (error) throw error;
     user = data.session ? data.session.user : null;
     if (user) profile = await ensureProfile();
-    sb.auth.onAuthStateChange(async (_event, session) => {
+    sb.auth.onAuthStateChange(async (event, session) => {
       const next = session ? session.user : null;
       const changed = (next ? next.id : null) !== (user ? user.id : null);
       user = next;
       profile = user ? await ensureProfile().catch(() => null) : null;
+      if (event === 'PASSWORD_RECOVERY' && onRecovery) {
+        onRecovery(user);
+      }
       if (changed && onAuthChange) onAuthChange(user, profile);
     });
     return { configured: true, user, profile };
@@ -80,6 +83,19 @@ export function createCloudClient() {
     if (sb) await sb.auth.signOut();
     user = null;
     profile = null;
+  }
+
+  async function resetPassword(email) {
+    if (!sb) throw new Error('Supabase är inte konfigurerat.');
+    const redirectTo = location.origin + location.pathname;
+    const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo });
+    if (error) throw error;
+  }
+
+  async function updatePassword(newPassword) {
+    if (!sb) throw new Error('Supabase är inte konfigurerat.');
+    const { error } = await sb.auth.updateUser({ password: newPassword });
+    if (error) throw error;
   }
 
   async function updateProfile(patch) {
@@ -223,12 +239,15 @@ export function createCloudClient() {
     if (error) throw error;
   }
 
-  function subscribe({ onRemoteState, onGroupChange }) {
+  function subscribe({ onRemoteState, onWeeksChange, onGroupChange }) {
     unsubscribe();
     if (!sb || !user) return;
     channel = sb.channel('pluggtracker-' + user.id)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'tracker_state', filter: 'user_id=eq.' + user.id }, payload => {
         if (payload.new && payload.new.state && onRemoteState) onRemoteState(payload.new.state);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tracker_weeks', filter: 'user_id=eq.' + user.id }, () => {
+        if (onWeeksChange) onWeeksChange();
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'tracker_summary' }, () => {
         if (onGroupChange) onGroupChange();
@@ -257,6 +276,8 @@ export function createCloudClient() {
     signIn,
     signUp,
     signOut,
+    resetPassword,
+    updatePassword,
     updateProfile,
     loadUserData,
     saveState,

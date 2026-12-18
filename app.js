@@ -171,10 +171,7 @@ function curCalc(now) {
 }
 function curLabel(days, now) {
   const ks = Object.keys(days).filter(k => sumPos(days[k]) > 0).sort();
-  let iw = isoWeek(ks.length ? keyDate(ks[0]) : now);
-  const lw = WEEKS[WEEKS.length - 1];
-  if (lw) { const l = wcalc(lw).iw; if (iw.y * 100 + iw.w <= l.y * 100 + l.w) iw = isoWeek(addDays(mondayOf(l), 7) + 12 * H); }
-  return iw;
+  return isoWeek(ks.length ? keyDate(ks[0]) : now);
 }
 function bandVals(cc, now) {
   const iw = curLabel(cc.days, now), mon = mondayOf(iw), end = addDays(mon, 7), stale = now >= end, upcoming = now < mon;
@@ -229,35 +226,40 @@ function buildSummary(now = Date.now()) {
   };
 }
 
+const MAX_LIVE_RUN = 12 * H;
 function memberMetrics(m, now) {
   const s = m.summary;
-  const curIw = isoKey(isoWeek(now));
+  const curIwObj = isoWeek(now), curIw = isoKey(curIwObj), curMon = mondayOf(curIwObj);
   const todayK = dayKey(now);
-  if (!s) return { weekMs: 0, todayMs: 0, goalMs: 40 * H, running: false, runMs: 0, runCourse: null, runColor: 0, courses: [], staleWeek: false, weekLabel: isoWeek(now).w };
-  const running = Number.isFinite(s.running_since) && s.running_since > 0;
-  const runMs = running ? Math.max(0, now - s.running_since) : 0;
+  if (!s) return { weekMs: 0, todayMs: 0, goalMs: 40 * H, running: false, staleRun: false, runMs: 0, runCourse: null, runColor: 0, courses: [], staleWeek: false, weekLabel: curIwObj.w };
+  const rawRunning = Number.isFinite(s.running_since) && s.running_since > 0;
+  const rawRunMs = rawRunning ? Math.max(0, now - s.running_since) : 0;
+  const staleRun = rawRunning && rawRunMs > MAX_LIVE_RUN;
+  const running = rawRunning && !staleRun;
+  const runMs = running ? rawRunMs : 0;
+  const runThisWeekMs = running ? Math.max(0, now - Math.max(s.running_since, curMon)) : 0;
   const runTodayMs = running ? Math.max(0, now - Math.max(s.running_since, sod(now))) : 0;
-  const sameWeek = s.week_key === curIw || running;
-  const weekMs = sameWeek ? Math.max(0, (s.base_week_ms || 0) + runMs) : 0;
+  const sameWeek = s.week_key === curIw;
+  const weekMs = (sameWeek ? Math.max(0, s.base_week_ms || 0) : 0) + (sameWeek ? runMs : runThisWeekMs);
   const todayMs = (s.today_key === todayK ? Math.max(0, s.base_today_ms || 0) : 0) + runTodayMs;
   const courses = sameWeek && Array.isArray(s.courses)
-    ? s.courses.map(c => ({
-        name: c.name,
-        c: Number.isInteger(c.c) ? c.c : 0,
-        ms: Math.max(0, (c.ms || 0) + (Number.isFinite(c.run) ? Math.max(0, now - c.run) : 0))
-      })).filter(c => c.ms > 0)
+    ? s.courses.map(c => {
+        const cRun = running && Number.isFinite(c.run) ? Math.max(0, now - c.run) : 0;
+        return { name: c.name, c: Number.isInteger(c.c) ? c.c : 0, ms: Math.max(0, (c.ms || 0) + cRun) };
+      }).filter(c => c.ms > 0)
     : [];
   return {
     weekMs,
     todayMs,
     goalMs: Math.max(H / 4, s.goal_ms || 40 * H),
     running,
+    staleRun,
     runMs,
     runCourse: m.shareCourses === false ? null : (s.running_course || null),
     runColor: Number.isInteger(s.running_color) ? s.running_color : 0,
     courses,
-    staleWeek: !sameWeek,
-    weekLabel: s.week_label || isoWeek(now).w
+    staleWeek: !sameWeek && weekMs === 0,
+    weekLabel: s.week_label || curIwObj.w
   };
 }
 
@@ -371,6 +373,14 @@ async function hydrateCloudSession() {
       const ns = normState(clone(st));
       if (demo) demo.S = ns; else S = ns;
       render();
+    },
+    onWeeksChange: async () => {
+      if (demo || !cloud.getUser()) return;
+      try {
+        const remote = await cloud.loadUserData();
+        WEEKS = remote.weeks.map(w => normWeek(w.id, w.data)).filter(Boolean).sort(byEnd);
+        render();
+      } catch (e) {}
     },
     onGroupChange: () => scheduleGroupRefresh()
   });
@@ -498,17 +508,6 @@ async function delWeek(wid) {
     render();
   } });
 }
-async function reopen(wid) {
-  const w = WEEKS.find(x => x.id === wid);
-  if (!w) return;
-  try { await P().deleteWeek(w.id); } catch (e) { saveErr(e); return; }
-  WEEKS = WEEKS.filter(x => x !== w);
-  for (const s of w.acts) if (!act(s.id)) S.acts.push({ id: s.id, name: s.name, goal: s.goal, c: s.c, run: null, arch: null, created: w.start });
-  S.cur = { start: w.start, ses: w.ses.concat(S.cur.ses), adj: w.adj.concat(S.cur.adj) };
-  commit();
-  location.hash = 'vecka';
-  toast('Vecka ' + wcalc(w).iw.w + ' är öppen igen');
-}
 function delEntry(k, i) {
   const list = () => k === 's' ? S.cur.ses : S.cur.adj;
   const idx = list().findIndex(x => x.i === i);
@@ -559,7 +558,8 @@ const mainW = () => Math.max(300, ($('#main').clientWidth || 900) - 2 * Math.max
 /* ---------- view: Vecka ---------- */
 function vVecka(now) {
   const cc = curCalc(now), live = S.acts.filter(a => !a.arch);
-  if (!live.length) return (cc.total > 0 ? band(cc, now) : '') + `<section class="empty">${art()}<div><h2>Lägg till det du pluggar</h2><p>Varje kurs får en egen timer och ett eget veckomål. Som standard får varje kurs 20 h, och veckans totala mål blir summan av kursernas mål.</p><div class="btns"><button class="btn pri" type="button" data-do="add">${I.plus}Lägg till kurs</button><button class="btn ghost" type="button" data-do="demo-on">Visa med exempeldata</button></div></div></section>`;
+  const showLogin = !demo && cloudConfigured && !cloud.getUser();
+  if (!live.length) return (cc.total > 0 ? band(cc, now) : '') + `<section class="empty">${art()}<div><h2>Lägg till det du pluggar</h2><p>Varje kurs får en egen timer och ett eget veckomål. ${showLogin ? 'Skapa ett gratis konto för att synka mellan dator och mobil och plugga ihop med kompisar.' : 'Som standard får varje kurs 20 h, och veckans totala mål blir summan av kursernas mål.'}</p><div class="btns"><button class="btn pri" type="button" data-do="add">${I.plus}Lägg till kurs</button>${showLogin ? `<button class="btn" type="button" data-do="account">${I.users}Logga in / Skapa konto</button>` : ''}<button class="btn ghost" type="button" data-do="demo-on">Visa med exempeldata</button></div></div></section>`;
   return band(cc, now) + `<div class="grid">${live.map(a => card(a, cc, now)).join('')}<button class="card add" type="button" data-do="add">${I.plus}<span>Ny aktivitet</span><small>Egen timer och eget veckomål</small></button></div>` + logHtml(cc, now);
 }
 function band(cc0, now) {
@@ -664,7 +664,7 @@ function vKompisar(now) {
   <div class="lb-who">
     <span class="lb-rank${idx === 0 && stat.weekMs > 0 ? ' r1' : ''}">${idx + 1}</span>
     <div>
-      <div class="lb-name">${esc(m.name)}${m.isMe ? '<span class="lb-me">Du</span>' : ''}${stat.running ? `<span class="pill live"><i class="pulse"></i>${stat.runCourse ? esc(stat.runCourse) : 'Pluggar nu'}</span>` : ''}</div>
+      <div class="lb-name">${esc(m.name)}${m.isMe ? '<span class="lb-me">Du</span>' : ''}${stat.running ? `<span class="pill live"><i class="pulse"></i>${stat.runCourse ? esc(stat.runCourse) : 'Pluggar nu'}</span>` : stat.staleRun ? `<span class="pill" title="Timer igång i över 12 h – pausas i topplistan tills kompisen fixar den">Timer >12 h</span>` : ''}</div>
       <div class="meta"><span>Idag <b id="gtdy-${esc(m.userId)}">${dur(stat.todayMs)}</b></span><span>Mål ${dur(stat.goalMs)} · <span id="gpct-${esc(m.userId)}">${pct(stat.weekMs, stat.goalMs)} %</span></span></div>
     </div>
   </div>
@@ -780,7 +780,7 @@ function weekCard(w, latest, W) {
   return `<article class="wc"><div><h2>Vecka ${c.iw.w}</h2><p class="dates">${esc(fmtSpan(c.span[0], c.span[1]))}</p><div class="tot">${dur(c.total)}</div>${pill}<ul class="rows">${rows}</ul></div>
 <div>${colChart({ h: 150, w: W * 0.5, every: 1, cols: cols.map((x, i) => Object.assign(x, { vl: !even && i === bd && dayTot[i] > 0 ? dur(dayTot[i]) : '' })) })}
 <p class="bd">${dayTot[bd] > 0 ? (even ? 'Lika mycket alla ' + pos.length + ' pluggdagar: ' + dur(pos[0]) + ' per dag' : 'Bästa dagen: ' + esc(fmtDay(keyDate(keys[bd]))) + ' med ' + dur(dayTot[bd])) : 'Ingen tid loggad den här veckan'}</p>
-<div class="wc-a">${latest ? `<button class="btn ghost sm" type="button" data-do="reopen" data-id="${esc(w.id)}">${I.back}Öppna igen</button>` : ''}<button class="btn ghost sm" type="button" data-do="delweek" data-id="${esc(w.id)}">${I.trash}Ta bort</button></div></div></article>`;
+<div class="wc-a"><button class="btn ghost sm" type="button" data-do="adjweek" data-id="${esc(w.id)}">${I.pm}Justera tid</button><button class="btn ghost sm" type="button" data-do="delweek" data-id="${esc(w.id)}">${I.trash}Ta bort</button></div></div></article>`;
 }
 
 /* ---------- view: Avslutade ---------- */
@@ -1001,8 +1001,9 @@ function dlgAccount() {
 <label class="fld">Visningsnamn för kompisar<input id="f-disp" maxlength="40" value="${esc(prof.display_name || '')}" placeholder="t.ex. Leo"></label>
 <label class="chk"><input type="checkbox" id="f-share"${prof.share_courses !== false ? ' checked' : ''}>Visa mina kursnamn i plugggrupper</label>
 <p class="err"></p>
-<div class="btns" style="margin-top:16px"><button type="button" class="btn danger sm" id="f-logout">${I.exit}Logga ut</button></div>`,
+<div class="btns" style="margin-top:16px"><button type="button" class="btn ghost sm" id="f-chpw">Byt lösenord</button><button type="button" class="btn danger sm" id="f-logout">${I.exit}Logga ut</button></div>`,
       onOpen: f => {
+        f.querySelector('#f-chpw').addEventListener('click', () => dlgNewPassword());
         f.querySelector('#f-logout').addEventListener('click', async () => {
           await cloud.signOut();
           GROUPS = [];
@@ -1038,27 +1039,43 @@ function dlgAccount() {
 <div class="seg full" role="group" aria-label="Inloggning eller nytt konto"><button type="button" data-amode="login" aria-pressed="true">Logga in</button><button type="button" data-amode="signup" aria-pressed="false">Skapa konto</button></div>
 <label class="fld" id="f-name-wrap" hidden>Visningsnamn<input id="f-disp" maxlength="40" autocomplete="name" placeholder="t.ex. Leo"></label>
 <label class="fld">E-post<input id="f-email" type="email" autocomplete="email" placeholder="namn@exempel.se"></label>
-<label class="fld">Lösenord<input id="f-pass" type="password" autocomplete="current-password" placeholder="Minst 6 tecken"></label>
+<label class="fld" id="f-pass-wrap">Lösenord<input id="f-pass" type="password" autocomplete="current-password" placeholder="Minst 6 tecken"></label>
+<div id="f-forgot-row" style="margin-top:10px"><button type="button" class="btn ghost sm" id="f-forgot" style="padding:0 8px">Glömt lösenord?</button></div>
 <p class="err"></p>`,
     onOpen: f => {
       const sb = f.querySelector('[type=submit]');
       const nw = f.querySelector('#f-name-wrap');
+      const pwWrap = f.querySelector('#f-pass-wrap');
       const pw = f.querySelector('#f-pass');
-      f.querySelectorAll('[data-amode]').forEach(b => b.addEventListener('click', () => {
-        mode = b.dataset.amode;
-        f.querySelectorAll('[data-amode]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+      const fRow = f.querySelector('#f-forgot-row');
+      const setMode = next => {
+        mode = next;
+        f.querySelectorAll('[data-amode]').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.amode === mode)));
         nw.hidden = mode !== 'signup';
+        pwWrap.hidden = mode === 'reset';
+        fRow.hidden = mode !== 'login';
         pw.autocomplete = mode === 'signup' ? 'new-password' : 'current-password';
-        $('#m-t').textContent = mode === 'signup' ? 'Skapa konto' : 'Logga in';
-        sb.textContent = mode === 'signup' ? 'Skapa konto' : 'Logga in';
+        $('#m-t').textContent = mode === 'signup' ? 'Skapa konto' : mode === 'reset' ? 'Återställ lösenord' : 'Logga in';
+        sb.textContent = mode === 'signup' ? 'Skapa konto' : mode === 'reset' ? 'Skicka återställningslänk' : 'Logga in';
         f.querySelector('.err').textContent = '';
-      }));
+      };
+      f.querySelectorAll('[data-amode]').forEach(b => b.addEventListener('click', () => setMode(b.dataset.amode)));
+      f.querySelector('#f-forgot').addEventListener('click', () => setMode('reset'));
     },
     onOk: async f => {
       const email = f.querySelector('#f-email').value.trim();
       const pass = f.querySelector('#f-pass').value;
       const disp = f.querySelector('#f-disp').value.trim();
       if (!email || !email.includes('@')) return fail(f, 'Skriv en giltig e-postadress.');
+      if (mode === 'reset') {
+        try {
+          await cloud.resetPassword(email);
+          toast('Återställningslänk skickad till ' + email);
+          return true;
+        } catch (e) {
+          return fail(f, e.message || 'Kunde inte skicka återställningslänk.');
+        }
+      }
       if (pass.length < 6) return fail(f, 'Lösenordet måste vara minst 6 tecken.');
       try {
         if (mode === 'signup') {
@@ -1081,6 +1098,28 @@ function dlgAccount() {
         }
       } catch (e) {
         return fail(f, e.message || 'Inloggningen misslyckades.');
+      }
+    }
+  });
+}
+
+function dlgNewPassword() {
+  modal({
+    title: 'Välj nytt lösenord',
+    ok: 'Spara nytt lösenord',
+    body: `<p>Ange ett nytt lösenord för ditt konto (minst 6 tecken).</p>
+<label class="fld">Nytt lösenord<input id="f-npw1" type="password" autocomplete="new-password" placeholder="Minst 6 tecken"></label>
+<label class="fld">Upprepa lösenord<input id="f-npw2" type="password" autocomplete="new-password" placeholder="Upprepa lösenordet"></label>
+<p class="err"></p>`,
+    onOk: async f => {
+      const p1 = f.querySelector('#f-npw1').value, p2 = f.querySelector('#f-npw2').value;
+      if (p1.length < 6) return fail(f, 'Lösenordet måste vara minst 6 tecken.');
+      if (p1 !== p2) return fail(f, 'Lösenorden matchar inte.');
+      try {
+        await cloud.updatePassword(p1);
+        toast('Lösenordet är uppdaterat');
+      } catch (e) {
+        return fail(f, e.message || 'Kunde inte uppdatera lösenordet.');
       }
     }
   });
@@ -1330,15 +1369,68 @@ function dlgDelWeek(wid) {
   const c = wcalc(w);
   modal({ title: 'Ta bort vecka ' + c.iw.w + '?', ok: 'Ta bort', danger: true, body: `<p>${esc(fmtSpan(c.span[0], c.span[1]))} · ${dur(c.total)}. Veckan försvinner från statistiken. Du kan ångra direkt efteråt.</p>`, onOk: () => delWeek(wid) });
 }
-function dlgReopen(wid) {
+function dlgAdjustWeek(wid) {
   const w = WEEKS.find(x => x.id === wid);
   if (!w) return;
-  const c = wcalc(w), now = Date.now(), cc = curCalc(now);
-  if (S.acts.some(a => a.run != null) || cc.total >= MIN || S.cur.adj.length) {
-    modal({ title: 'Det går inte just nu', cancel: 'OK', body: `<p>Den pågående veckan har redan tid${S.acts.some(a => a.run != null) ? ' och en timer igång' : ''}. Vecka ${c.iw.w} kan bara öppnas igen när den pågående veckan är tom, annars blandas veckorna ihop.</p>` });
-    return;
+  const c = wcalc(w), mon = mondayOf(c.iw);
+  const courseMap = new Map();
+  for (const x of w.acts) courseMap.set(x.id, { id: x.id, name: (act(x.id) || x).name, goal: x.goal, c: (act(x.id) || x).c });
+  for (const a of S.acts) if (!a.arch && !courseMap.has(a.id)) courseMap.set(a.id, { id: a.id, name: a.name, goal: a.goal, c: a.c });
+  const courses = [...courseMap.values()];
+  if (!courses.length) { toast('Inga kurser att justera i den här veckan.'); return; }
+  const dayOpts = [];
+  for (let i = 0; i < 7; i++) {
+    const t = addDays(mon, i), k = dayKey(t);
+    dayOpts.push(`<option value="${k}">${cap(fmtDay(t))}</option>`);
   }
-  modal({ title: 'Öppna vecka ' + c.iw.w + ' igen?', ok: 'Öppna igen', body: `<p>Veckan tas bort från arkivet och läggs tillbaka som pågående vecka, så att du kan justera tiden. Arkivera den igen när du är klar.</p>`, onOk: () => reopen(wid) });
+  modal({
+    title: 'Justera tid · Vecka ' + c.iw.w,
+    ok: 'Spara',
+    body: `<p>Lägg till glömd tid eller dra av tid direkt på vecka ${c.iw.w} – påverkar inte din pågående vecka.</p>
+<label class="fld">Kurs<select id="f-wact">${courses.map(x => `<option value="${esc(x.id)}">${esc(x.name)} · ${dur(Math.max(0, c.tot[x.id] || 0))}</option>`).join('')}</select></label>
+<div class="seg full" role="group" aria-label="Lägg till eller ta bort"><button type="button" data-sign="1" aria-pressed="true">Lägg till tid</button><button type="button" data-sign="-1" aria-pressed="false">Ta bort tid</button></div>
+<div class="chips">${[15, 30, 45, 60, 90, 120].map(q => `<button type="button" class="chip" data-q="${q}">${q < 60 ? q + ' min' : String(q / 60).replace('.', ',') + ' h'}</button>`).join('')}</div>
+<div class="two-f"><label class="fld">Timmar<input id="f-h" type="number" inputmode="numeric" min="0" max="24" step="1" value="0"></label><label class="fld">Minuter<input id="f-m" type="number" inputmode="numeric" min="0" max="59" step="1" value="30"></label></div>
+<label class="fld">Dag i vecka ${c.iw.w}<select id="f-day">${dayOpts.join('')}</select></label>
+<p class="hint" id="f-prev"></p><p class="err"></p>`,
+    onOpen: f => {
+      let sg = 1;
+      const actSel = f.querySelector('#f-wact');
+      const amt = () => (Math.max(0, parseInt(f.querySelector('#f-h').value, 10) || 0) * 60 + Math.max(0, parseInt(f.querySelector('#f-m').value, 10) || 0)) * MIN;
+      const upd = () => {
+        const curMs = Math.max(0, c.tot[actSel.value] || 0), v = amt() * sg;
+        f.querySelector('#f-prev').textContent = v ? 'Kurstiden i v' + c.iw.w + ' blir ' + dur(Math.max(0, curMs + v)) : '';
+        f.querySelector('.err').textContent = '';
+      };
+      f.querySelectorAll('[data-sign]').forEach(b => b.addEventListener('click', () => { sg = +b.dataset.sign; f.querySelectorAll('[data-sign]').forEach(x => x.setAttribute('aria-pressed', String(x === b))); upd(); }));
+      f.querySelectorAll('[data-q]').forEach(b => b.addEventListener('click', () => { const q = +b.dataset.q; f.querySelector('#f-h').value = Math.floor(q / 60); f.querySelector('#f-m').value = q % 60; upd(); }));
+      f.querySelectorAll('input,select').forEach(x => x.addEventListener('input', upd));
+      f._sg = () => sg; f._amt = amt;
+      upd();
+    },
+    onOk: async f => {
+      const v = f._amt(), sg = f._sg(), aid = f.querySelector('#f-wact').value, d = f.querySelector('#f-day').value;
+      if (!v) return fail(f, 'Ange hur mycket tid.');
+      if (v > 24 * H) return fail(f, 'Högst 24 timmar åt gången.');
+      const curMs = Math.max(0, c.tot[aid] || 0);
+      if (sg < 0 && v > curMs + 500) return fail(f, 'Kursen har bara ' + dur(curMs) + ' i vecka ' + c.iw.w + '.');
+      if (!w.acts.some(x => x.id === aid)) {
+        const meta = courseMap.get(aid);
+        w.acts.push({ id: meta.id, name: meta.name, goal: meta.goal, c: meta.c, ms: 0 });
+      }
+      if (!w.ses.length && !w.adj.length) {
+        // Bevara eventuella äldre sammanfattningsveckor som justeringar innan ny läggs till
+        for (const x of w.acts) if (x.ms > 0) w.adj.push({ i: sid('j'), a: x.id, d: dayKey(mon), m: x.ms, t: mon });
+      }
+      w.adj.push({ i: sid('j'), a: aid, d, m: v * sg, t: Date.now() });
+      WC.delete(w);
+      const nc = wcalc(w);
+      for (const x of w.acts) x.ms = Math.max(0, nc.tot[x.id] || 0);
+      try { await P().saveWeek(w.id, weekBody(w)); } catch (e) { saveErr(e); return false; }
+      render();
+      toast('Vecka ' + c.iw.w + ' uppdaterad (' + (sg > 0 ? '+' : '−') + dur(v) + ')');
+    }
+  });
 }
 function dlgSettings() {
   const kind = demo ? 'demo' : store ? store.kind : '';
@@ -1352,7 +1444,7 @@ function dlgSettings() {
 <label class="fld">Takten räknas på<select id="f-days"><option value="5"${S.days !== 7 ? ' selected' : ''}>Vardagar, måndag–fredag</option><option value="7"${S.days === 7 ? ' selected' : ''}>Alla veckans sju dagar</option></select></label>
 <label class="chk"><input type="checkbox" id="f-single"${S.single ? ' checked' : ''}>Bara en timer igång åt gången</label><p class="err"></p>
 <h3 class="sh">Data och backup</h3><p>${esc(where)} Veckor arkiveras automatiskt varje måndag kl. 00:00.</p>
-<div class="btns"><button type="button" class="btn sm" id="f-copy">Kopiera backup</button><button type="button" class="btn ghost sm" id="f-imp">Återställ backup</button><button type="button" class="btn ghost sm" data-do="endweek">${I.box}Arkivera veckan nu</button>${demo ? `<button type="button" class="btn ghost sm" data-do="demo-off">Lämna exemplet</button>` : `<button type="button" class="btn ghost sm" data-do="demo-on">Visa exempeldata</button>`}</div><div id="f-io"></div>`,
+<div class="btns"><button type="button" class="btn sm" id="f-copy">Kopiera backup</button><button type="button" class="btn ghost sm" id="f-imp">Återställ backup</button>${demo ? `<button type="button" class="btn ghost sm" data-do="demo-off">Lämna exemplet</button>` : `<button type="button" class="btn ghost sm" data-do="demo-on">Visa exempeldata</button>`}</div><div id="f-io"></div>`,
   onOpen: f => {
     const io = f.querySelector('#f-io');
     const dump = () => JSON.stringify({ app: 'pluggtracker', v: 1, exported: new Date().toISOString(), state: S, weeks: WEEKS.map(w => Object.assign({ id: w.id }, weekBody(w))) });
@@ -1516,7 +1608,7 @@ const ACTIONS = {
   add: () => dlgAdd(), rename: id => dlgRename(id), goal: id => dlgGoal(id), adjust: id => dlgAdjust(id), exam: id => dlgExam(id),
   archive: id => dlgArchive(id), delact: id => dlgDelete(id), endweek: () => dlgEndWeek(),
   unarch: id => { const a = act(id); if (!a) return; a.arch = null; commit(); toast(a.name + ' är aktiv igen'); },
-  delweek: id => dlgDelWeek(id), reopen: id => dlgReopen(id),
+  delweek: id => dlgDelWeek(id), adjweek: id => dlgAdjustWeek(id),
   range: (id, t) => { range = +t.dataset.n; render(); },
   delentry: (id, t) => delEntry(t.dataset.k, id),
   settings: () => dlgSettings(), morew: () => { allWeeks = true; render(); }, 'demo-on': () => demoOn(), 'demo-off': () => demoOff(),
@@ -1583,9 +1675,10 @@ ro.observe($('#main'));
   render();
   if (cloudConfigured) {
     try {
-      const res = await cloud.init(async user => {
-        if (user) { await hydrateCloudSession(); render(); }
-      });
+      const res = await cloud.init(
+        async user => { if (user) { await hydrateCloudSession(); render(); } },
+        () => { loaded = true; render(); dlgNewPassword(); }
+      );
       if (res.user) await hydrateCloudSession();
     } catch (e) {
       toast('Kunde inte nå molnet – kör lokalt tills vidare.', { err: true });
