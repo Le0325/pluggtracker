@@ -77,7 +77,7 @@ const cloudConfigured = isConfigured();
 
 let S = null, WEEKS = [], GROUPS = [], activeGroupId = null, groupSort = 'time';
 let store = null, demo = null, view = 'vecka', range = 12, loaded = false, loadNote = '';
-let pendingJoin = null, rev = 0, seenRemote = '', groupRefreshTimer = null;
+let pendingJoin = null, rev = 0, seenRemote = '', groupRefreshTimer = null, autoArchiving = false;
 let TIPS = [], sig = '', logOpen = false, allWeeks = false, lastDay = '', menuFor = null, modalOk = null, modalFrom = null;
 
 const act = id => S.acts.find(a => a.id === id);
@@ -358,6 +358,7 @@ async function hydrateCloudSession() {
   }
 
   store = cloudStore();
+  await autoArchiveIfStale();
   GROUPS = await cloud.loadGroups().catch(() => []);
   if (GROUPS.length && !GROUPS.some(g => g.id === activeGroupId)) activeGroupId = GROUPS[0].id;
 
@@ -417,8 +418,8 @@ function cutCalc(C) {
   return { days, tot, total };
 }
 function cutoff(now) { const b = bandVals(curCalc(now), now); return b.stale ? b.end : now; }
-async function endWeek() {
-  const T = Date.now(), lab = bandVals(curCalc(T), T).iw, C = cutoff(T), old = { start: S.cur.start, ses: [], adj: [] }, next = { start: C, ses: [], adj: [] };
+async function archiveWeekAt(C, lab, opts = {}) {
+  const old = { start: S.cur.start, ses: [], adj: [] }, next = { start: C, ses: [], adj: [] };
   for (const s of S.cur.ses) {
     if (s.e <= C) old.ses.push(s);
     else if (s.s >= C) next.ses.push(s);
@@ -428,12 +429,55 @@ async function endWeek() {
   for (const a of S.acts) if (a.run != null && a.run < C && C - a.run >= 1000) old.ses.push({ i: sid('s'), a: a.id, s: a.run, e: C });
   const tot = sumActs(daysOf(old.ses, old.adj, [], 0));
   const acts = S.acts.filter(a => !a.arch || tot[a.id]).map(a => ({ id: a.id, name: a.name, goal: a.goal, c: a.c, ms: Math.max(0, tot[a.id] || 0) }));
-  const id = 'w-' + T.toString(36);
+  const baseId = 'w-' + lab.y + '-W' + pad(lab.w);
+  const id = opts.auto ? baseId : (WEEKS.some(x => x.id === baseId) ? 'w-' + Date.now().toString(36) : baseId);
   const w = normWeek(id, { start: old.start, end: C, goal: S.goal, iy: lab.y, iw: lab.w, acts, ses: old.ses, adj: old.adj });
-  try { await P().saveWeek(id, weekBody(w)); } catch (e) { saveErr(e); return; }
-  WEEKS = WEEKS.filter(x => x.id !== id).concat(w).sort(byEnd);
+  if (!opts.auto || !WEEKS.some(x => x.id === id)) {
+    await P().saveWeek(id, weekBody(w));
+    WEEKS = WEEKS.filter(x => x.id !== id).concat(w).sort(byEnd);
+  }
   S.cur = next;
   for (const a of S.acts) if (a.run != null && a.run < C) a.run = C;
+  return { id, w, old };
+}
+async function autoArchiveIfStale(now = Date.now()) {
+  if (demo || !S || !store || autoArchiving) return false;
+  autoArchiving = true;
+  const archived = [];
+  let changed = false;
+  try {
+    for (let guard = 0; guard < 16; guard++) {
+      const b = bandVals(curCalc(now), now);
+      if (!b.stale) break;
+      const cut = cutCalc(b.end);
+      const hasData = cut.total > 0 || S.cur.ses.some(s => s.s < b.end) || S.cur.adj.some(j => keyDate(j.d) < b.end);
+      if (hasData) {
+        const res = await archiveWeekAt(b.end, b.iw, { auto: true });
+        archived.push(wcalc(res.w).iw.w);
+        changed = true;
+      } else {
+        S.cur.start = Math.min(now, b.end);
+        changed = true;
+        if (S.cur.start >= now) break;
+      }
+    }
+    if (changed) {
+      commit();
+      if (archived.length === 1) toast('Vecka ' + archived[0] + ' arkiverades automatiskt');
+      else if (archived.length > 1) toast(archived.length + ' avslutade veckor arkiverades automatiskt');
+    }
+  } catch (e) {
+    saveErr(e);
+  } finally {
+    autoArchiving = false;
+  }
+  return changed;
+}
+async function endWeek() {
+  const T = Date.now(), lab = bandVals(curCalc(T), T).iw, C = cutoff(T);
+  let res;
+  try { res = await archiveWeekAt(C, lab, { auto: false }); } catch (e) { saveErr(e); return; }
+  const { id, w, old } = res;
   commit();
   toast('Vecka ' + wcalc(w).iw.w + ' arkiverad', { undo: async () => {
     try { await P().deleteWeek(id); } catch (e) { saveErr(e); return; }
@@ -534,7 +578,7 @@ function band(cc0, now) {
 <div class="mtr"><div class="meter">${segs}</div>${mins(cc.total) > mins(S.goal) ? `<i class="gm" style="left:${(S.goal / b.track * 100).toFixed(2)}%"></i>` : ''}</div>
 ${b.stale ? `<p class="notice">Vecka ${b.iw.w} är slut. Arkivera den, så börjar vecka ${isoWeek(b.end + 12 * H).w}${after >= MIN ? ' med ' + dur(after) + ' som du redan loggat' : ' från noll'}.</p>` : ''}
 <div class="wk-foot"><ul class="facts">${facts.map(f => `<li><span>${f[0]}</span><b${f[2] ? ` id="${f[2]}"` : ''}>${f[1]}</b></li>`).join('')}</ul>
-<button class="btn${b.stale ? ' pri' : ''}" type="button" data-do="endweek">${I.box}Arkivera veckan</button></div></section>`;
+${b.stale ? `<button class="btn pri" type="button" data-do="endweek">${I.box}Arkivera veckan</button>` : ''}</div></section>`;
 }
 function card(a, cc, now) {
   const t = Math.max(0, cc.tot[a.id] || 0), run = a.run != null, col = color(a), id = a.id, nm = esc(a.name);
@@ -544,7 +588,7 @@ function card(a, cc, now) {
 <div class="meta"><span id="pct-${id}">${pctTxt(t, a.goal)}</span><span>Idag <b id="tdy-${id}">${dur(cc.today[a.id] || 0)}</b></span></div>
 ${examRow(a, now)}
 ${reached(t, a.goal) ? `<p class="ok">${I.check}<span>Veckomålet nått<span id="ov-${id}">${t - a.goal >= MIN / 2 ? ' · ' + dur(t - a.goal) + ' över' : ''}</span></span></p>` : ''}
-${run && now - a.run > 6 * H ? `<div class="warn"><span>Igång i <span id="lg-${id}">${dur(now - a.run)}</span>. Glömt att pausa?</span><button class="btn sm" type="button" data-do="fix" data-id="${id}">Pausa och justera</button></div>` : ''}
+${run && now - a.run > 4 * H ? `<div class="warn"><span>Igång i <span id="lg-${id}">${dur(now - a.run)}</span>. Glömt att pausa?</span><button class="btn sm" type="button" data-do="fix" data-id="${id}">Ange sluttid</button></div>` : ''}
 <div class="card-f"><button class="play" type="button" data-do="toggle" data-id="${id}" aria-pressed="${run}" aria-label="${run ? 'Pausa' : 'Starta'} ${nm}">${run ? I.pause : I.play}</button>
 <span class="pass">${run ? `<small><i class="pulse"></i>Pass</small><b class="mono" id="pas-${id}">${clock(now - a.run)}</b>` : `<small>${t > 0 ? 'Pausad' : 'Starta timern'}</small>`}</span>
 <button class="btn ghost" type="button" data-do="adjust" data-id="${id}">${I.pm}Justera<span class="lx">&nbsp;tid</span></button></div></article>`;
@@ -641,8 +685,8 @@ ${courseTags}
     <p class="sub">Vecka ${curW} · ${rows.length} ${rows.length === 1 ? 'medlem' : 'medlemmar'} · Totalt ${dur(groupTotal)} tillsammans${groupGoalHits ? ' · ' + groupGoalHits + ' nått veckomålet' : ''}</p>
   </div>
   <div class="btns">
-    <span class="grp-code mono" title="Inbjudningskod">${esc(grp.inviteCode)}</span>
-    <button class="btn sm" type="button" data-do="copy-invite" data-id="${esc(grp.inviteCode)}">${I.share}Kopiera inbjudningslänk</button>
+    <button class="grp-code mono" type="button" data-do="copy-code" data-id="${esc(grp.inviteCode)}" title="Klicka för att kopiera inbjudningskoden"><span>${esc(grp.inviteCode)}</span>${I.copy}</button>
+    <button class="btn pri sm" type="button" data-do="share-invite" data-id="${esc(grp.id)}">${I.share}Dela grupp</button>
     ${!demo ? `<button class="btn ghost sm" type="button" data-do="leave-group" data-id="${esc(grp.id)}">${I.exit}Lämna</button>` : ''}
   </div>
 </section>
@@ -653,7 +697,7 @@ ${liveHtml}
 
 /* ---------- view: Statistik ---------- */
 function vStat(now) {
-  if (!WEEKS.length) return emptyBox('Statistiken väntar på din första vecka', 'Den bygger på arkiverade veckor. Tryck Arkivera veckan på fliken Vecka när veckan är slut, så fylls sidan med snitt, mål och mönster.', true);
+  if (!WEEKS.length) return emptyBox('Statistiken väntar på din första vecka', 'Den bygger på avslutade veckor. Varje måndag arkiveras förra veckan automatiskt, så fylls sidan med snitt, mål och mönster.', true);
   const ws = range ? WEEKS.slice(-range) : WEEKS.slice(), cs = ws.map(w => ({ w, c: wcalc(w) })), n = cs.length;
   const totals = cs.map(x => x.c.total), sum = totals.reduce((s, v) => s + v, 0), avg = sum / n;
   const hits = cs.filter(x => reached(x.c.total, x.w.goal)).length;
@@ -712,7 +756,7 @@ ${rows.length ? `<section class="panel"><h2>Snitt per kurs och vecka</h2><p clas
 
 /* ---------- view: Veckor ---------- */
 function vVeckor() {
-  if (!WEEKS.length) return emptyBox('Inga arkiverade veckor än', 'När du trycker Arkivera veckan sparas veckan här, med tid per kurs, fördelning per dag och om du nådde målet.', true);
+  if (!WEEKS.length) return emptyBox('Inga arkiverade veckor än', 'Varje måndag kl. 00:00 arkiveras förra veckan automatiskt här, med tid per kurs, fördelning per dag och om du nådde målet.', true);
   const n = WEEKS.length, avg = WEEKS.reduce((s, w) => s + wcalc(w).total, 0) / n, W = mainW();
   const list = WEEKS.slice().reverse(), shown = allWeeks ? list : list.slice(0, 8);
   return vh('Veckor', n + ' arkiverade ' + (n === 1 ? 'vecka' : 'veckor') + ' · snitt ' + dur(avg) + ' per vecka') + `<div class="wl">${shown.map((w, i) => weekCard(w, i === 0, W)).join('')}</div>${list.length > shown.length ? `<div class="btns more"><button class="btn" type="button" data-do="morew">Visa alla ${list.length} veckor</button></div>` : ''}`;
@@ -769,7 +813,7 @@ function focusKey() {
 function signature(now) {
   if (!loaded || !S) return 'x';
   const cc = curCalc(now);
-  return view + '|' + dayKey(now) + '|' + reached(cc.total, S.goal) + '|' + S.acts.map(a => { const t = cc.tot[a.id] || 0; return a.id + (a.run != null) + reached(t, a.goal) + (a.run != null && now - a.run > 6 * H); }).join(',') + (cc.total - S.goal >= MIN / 2);
+  return view + '|' + dayKey(now) + '|' + reached(cc.total, S.goal) + '|' + S.acts.map(a => { const t = cc.tot[a.id] || 0; return a.id + (a.run != null) + reached(t, a.goal) + (a.run != null && now - a.run > 4 * H); }).join(',') + (cc.total - S.goal >= MIN / 2);
 }
 function countLiveFriends(now) {
   const seen = new Set();
@@ -855,8 +899,10 @@ function loop() {
   const now = Date.now();
   if (loaded && S) {
     const anyLive = S.acts.some(a => a.run != null) || (view === 'kompisar' && GROUPS.some(g => g.members.some(m => memberMetrics(m, now).running)));
-    if (dayKey(now) !== lastDay) render();
-    else if (anyLive) updateLive(now);
+    if (dayKey(now) !== lastDay) {
+      lastDay = dayKey(now);
+      autoArchiveIfStale(now).then(did => { if (!did) render(); });
+    } else if (anyLive) updateLive(now);
   }
   setTimeout(loop, 1000 - now % 1000 + 8);
 }
@@ -876,7 +922,7 @@ function openMenu(btn, id) {
   const a = act(id);
   if (!a) return;
   const m = $('#menu');
-  m.innerHTML = `<button type="button" role="menuitem" data-do="rename" data-id="${id}">${I.edit}Byt namn</button><button type="button" role="menuitem" data-do="goal" data-id="${id}">${I.target}Ändra veckomål</button><button type="button" role="menuitem" data-do="exam" data-id="${id}">${I.cal}${a.exam ? 'Ändra tentadatum' : 'Lägg till tentadatum'}</button><button type="button" role="menuitem" data-do="adjust" data-id="${id}">${I.pm}Justera tid</button><hr><button type="button" role="menuitem" data-do="archive" data-id="${id}">${I.box}Avsluta aktiviteten</button><button type="button" role="menuitem" class="dz" data-do="delact" data-id="${id}">${I.trash}Ta bort</button>`;
+  m.innerHTML = `${a.run != null ? `<button type="button" role="menuitem" data-do="fix" data-id="${id}">${I.pause}Glömde pausa? Ange sluttid</button><hr>` : ''}<button type="button" role="menuitem" data-do="rename" data-id="${id}">${I.edit}Byt namn</button><button type="button" role="menuitem" data-do="goal" data-id="${id}">${I.target}Ändra veckomål</button><button type="button" role="menuitem" data-do="exam" data-id="${id}">${I.cal}${a.exam ? 'Ändra tentadatum' : 'Lägg till tentadatum'}</button><button type="button" role="menuitem" data-do="adjust" data-id="${id}">${I.pm}Justera tid</button><hr><button type="button" role="menuitem" data-do="archive" data-id="${id}">${I.box}Avsluta aktiviteten</button><button type="button" role="menuitem" class="dz" data-do="delact" data-id="${id}">${I.trash}Ta bort</button>`;
   m.hidden = false; menuFor = id;
   const r = btn.getBoundingClientRect(), mw = m.offsetWidth, mh = m.offsetHeight;
   m.style.left = clamp(r.right - mw, 8, innerWidth - mw - 8) + 'px';
@@ -1182,6 +1228,71 @@ function dlgAdjust(id, sign = 1) {
     toast((sg > 0 ? 'La till ' : 'Drog av ') + dur(v));
   } });
 }
+function dlgFixRun(id) {
+  const a = act(id);
+  if (!a || a.run == null) return;
+  const start = a.run, now = Date.now(), elapsed = Math.max(0, now - start);
+  const defEnd = start + Math.min(elapsed, elapsed > 2 * H ? 90 * MIN : Math.max(MIN, Math.round(elapsed / 2 / MIN) * MIN));
+  const chips = [15, 30, 45, 60, 90, 120, 180].filter(q => q * MIN <= elapsed + 5 * MIN);
+  modal({
+    title: 'Glömde pausa ' + a.name + '?',
+    ok: 'Spara & pausa',
+    body: `<p>Passet startade <b>${esc(fmtDay(start))} kl. ${hm(start)}</b> (igång i ${dur(elapsed)}). Välj när du egentligen slutade.</p>
+${chips.length ? `<div class="chips">${chips.map(q => `<button type="button" class="chip" data-dur="${q}">${q < 60 ? q + ' min' : String(q / 60).replace('.', ',') + ' h'}</button>`).join('')}</div>` : ''}
+<div class="two-f"><label class="fld">Datum<input id="f-ed" type="date" value="${dayKey(defEnd)}"></label><label class="fld">Sluttid<input id="f-et" type="time" value="${hm(defEnd)}"></label></div>
+<p class="hint" id="f-fprev"></p>
+<div class="btns" style="margin-top:12px"><button type="button" class="btn ghost sm" id="f-drop">${I.trash}Kasta passet helt</button></div>
+<p class="err"></p>`,
+    onOpen: f => {
+      const ed = f.querySelector('#f-ed'), et = f.querySelector('#f-et'), prev = f.querySelector('#f-fprev');
+      const getEnd = () => {
+        if (!DRE.test(ed.value) || !TRE.test(et.value)) return NaN;
+        const [y, mo, d] = ed.value.split('-').map(Number);
+        const [hh, mm] = et.value.split(':').map(Number);
+        return new Date(y, mo - 1, d, hh, mm, 0, 0).getTime();
+      };
+      const upd = () => {
+        const end = getEnd();
+        f.querySelector('.err').textContent = '';
+        if (!Number.isFinite(end) || end <= start) prev.textContent = 'Välj en sluttid efter ' + hm(start) + '.';
+        else if (end > now + MIN) prev.textContent = 'Sluttiden kan inte ligga i framtiden.';
+        else prev.textContent = 'Sparas som ' + hm(start) + '–' + hm(end) + ' (' + dur(end - start) + ') och timern pausas.';
+      };
+      f.querySelectorAll('[data-dur]').forEach(b => b.addEventListener('click', () => {
+        const end = Math.min(now, start + +b.dataset.dur * MIN);
+        ed.value = dayKey(end);
+        et.value = hm(end);
+        upd();
+      }));
+      ed.addEventListener('input', upd);
+      et.addEventListener('input', upd);
+      f.querySelector('#f-drop').addEventListener('click', () => {
+        const x = act(id);
+        if (!x) return;
+        const prevRun = x.run;
+        x.run = null;
+        commit();
+        closeModal();
+        toast('Passet kastat', { undo: () => { const y = act(id); if (y && y.run == null) { y.run = prevRun; commit(); } } });
+      });
+      f._getEnd = getEnd;
+      upd();
+    },
+    onOk: f => {
+      const end = f._getEnd();
+      if (!Number.isFinite(end) || end <= start) return fail(f, 'Välj en sluttid efter ' + hm(start) + '.');
+      if (end > Date.now() + MIN) return fail(f, 'Sluttiden kan inte ligga i framtiden.');
+      const x = act(id);
+      if (!x || x.run == null) return true;
+      const clampedEnd = Math.min(end, Date.now());
+      const entry = { i: sid('s'), a: x.id, s: x.run, e: clampedEnd };
+      if (entry.e - entry.s >= 1000) S.cur.ses.push(entry);
+      x.run = null;
+      commit();
+      toast('Passet sparat (' + dur(entry.e - entry.s) + ') och timern pausad');
+    }
+  });
+}
 function dlgArchive(id) {
   const a = act(id);
   if (!a) return;
@@ -1240,8 +1351,8 @@ function dlgSettings() {
   modal({ title: 'Inställningar', ok: 'Spara', body: `<p>Veckomålet totalt är <b style="color:var(--ink)">${dur(S.goal)}</b>, summan av de aktiva kursernas veckomål. Det ändras automatiskt när du ändrar, lägger till eller avslutar en kurs.</p><label class="fld">Mål för nya kurser (h)<input id="f-def" type="number" inputmode="decimal" min="0.25" max="168" step="0.25" value="${S.defGoal / H}"></label>
 <label class="fld">Takten räknas på<select id="f-days"><option value="5"${S.days !== 7 ? ' selected' : ''}>Vardagar, måndag–fredag</option><option value="7"${S.days === 7 ? ' selected' : ''}>Alla veckans sju dagar</option></select></label>
 <label class="chk"><input type="checkbox" id="f-single"${S.single ? ' checked' : ''}>Bara en timer igång åt gången</label><p class="err"></p>
-<h3 class="sh">Data och backup</h3><p>${esc(where)}</p>
-<div class="btns"><button type="button" class="btn sm" id="f-copy">Kopiera backup</button><button type="button" class="btn ghost sm" id="f-imp">Återställ backup</button>${demo ? `<button type="button" class="btn ghost sm" data-do="demo-off">Lämna exemplet</button>` : `<button type="button" class="btn ghost sm" data-do="demo-on">Visa exempeldata</button>`}</div><div id="f-io"></div>`,
+<h3 class="sh">Data och backup</h3><p>${esc(where)} Veckor arkiveras automatiskt varje måndag kl. 00:00.</p>
+<div class="btns"><button type="button" class="btn sm" id="f-copy">Kopiera backup</button><button type="button" class="btn ghost sm" id="f-imp">Återställ backup</button><button type="button" class="btn ghost sm" data-do="endweek">${I.box}Arkivera veckan nu</button>${demo ? `<button type="button" class="btn ghost sm" data-do="demo-off">Lämna exemplet</button>` : `<button type="button" class="btn ghost sm" data-do="demo-on">Visa exempeldata</button>`}</div><div id="f-io"></div>`,
   onOpen: f => {
     const io = f.querySelector('#f-io');
     const dump = () => JSON.stringify({ app: 'pluggtracker', v: 1, exported: new Date().toISOString(), state: S, weeks: WEEKS.map(w => Object.assign({ id: w.id }, weekBody(w))) });
@@ -1388,9 +1499,19 @@ const ACTIONS = {
   'leave-group': id => dlgLeaveGroup(id),
   'sel-group': id => { activeGroupId = id; render(); },
   gsort: id => { groupSort = id === 'pct' ? 'pct' : 'time'; render(); },
-  'copy-invite': code => {
-    const url = location.origin + location.pathname + '#join=' + code;
-    copyText(url, 'Inbjudningslänk kopierad (' + code + ')');
+  'copy-code': code => copyText(code, 'Koden ' + code + ' kopierad'),
+  'share-invite': gid => {
+    const grp = GROUPS.find(g => g.id === gid) || GROUPS[0];
+    if (!grp) return;
+    const url = location.origin + location.pathname + '#join=' + grp.inviteCode;
+    const text = 'Gå med i vår plugggrupp "' + grp.name + '" på Pluggtracker! Kod: ' + grp.inviteCode;
+    if (navigator.share) {
+      navigator.share({ title: 'Pluggtracker · ' + grp.name, text, url }).catch(e => {
+        if (e && e.name !== 'AbortError') copyText(url, 'Inbjudningslänk kopierad (' + grp.inviteCode + ')');
+      });
+    } else {
+      copyText(url, 'Inbjudningslänk kopierad – skicka den till kompisarna!');
+    }
   },
   add: () => dlgAdd(), rename: id => dlgRename(id), goal: id => dlgGoal(id), adjust: id => dlgAdjust(id), exam: id => dlgExam(id),
   archive: id => dlgArchive(id), delact: id => dlgDelete(id), endweek: () => dlgEndWeek(),
@@ -1399,7 +1520,7 @@ const ACTIONS = {
   range: (id, t) => { range = +t.dataset.n; render(); },
   delentry: (id, t) => delEntry(t.dataset.k, id),
   settings: () => dlgSettings(), morew: () => { allWeeks = true; render(); }, 'demo-on': () => demoOn(), 'demo-off': () => demoOff(),
-  fix: id => { const a = act(id); if (a && a.run != null) { stopRun(a, Date.now()); commit(); } dlgAdjust(id, -1); }
+  fix: id => dlgFixRun(id)
 };
 document.addEventListener('click', e => {
   const t = e.target.closest('[data-do]');
@@ -1447,7 +1568,11 @@ function handleHash() {
   return false;
 }
 addEventListener('hashchange', () => { if (handleHash()) { render(); scrollTo(0, 0); } });
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && cloud.getUser()) refreshGroups(true); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  autoArchiveIfStale();
+  if (cloud.getUser()) refreshGroups(true);
+});
 let rw = 0, rt = null;
 const ro = new ResizeObserver(() => { const w = $('#main').clientWidth; if (Math.abs(w - rw) > 40 && view !== 'vecka') { clearTimeout(rt); rt = setTimeout(render, 150); } rw = w; });
 ro.observe($('#main'));
@@ -1467,6 +1592,7 @@ ro.observe($('#main'));
     }
   }
   loaded = true;
+  await autoArchiveIfStale();
   render();
   if (pendingJoin && cloudConfigured && !cloud.getUser()) dlgAccount();
   loop();

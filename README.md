@@ -3,8 +3,8 @@
 En lugn, fokuserad pluggtracker (stämpelkort) för kurser, veckomål, statistik och gemensamma plugggrupper med kompisar. Byggd som en lättviktig statisk webbapp (ingen byggprocess) som hostas gratis på **GitHub Pages** med **Supabase** som molndatabas.
 
 ## Funktioner
-- **Vecka:** Egen live-timer, veckomål och tentanedräkning per kurs + manuell tidsjustering och passlogg.
-- **Kompisar:** Skapa plugggrupper med inbjudningskod/delningslänk, se vem som pluggar live just nu och veckans topplista. Varje person kan välja om kursnamn ska visas eller bara total pluggtid.
+- **Vecka:** Egen live-timer, veckomål och tentanedräkning per kurs + smart "Glömde pausa?"-klippning, manuell tidsjustering och automatiskt veckobyte varje måndag kl. 00:00.
+- **Kompisar:** Skapa plugggrupper med klickbar inbjudningskod och 1-klicks delningsknapp, se vem som pluggar live just nu och veckans topplista. Varje person kan välja om kursnamn ska visas eller bara total pluggtid.
 - **Statistik, Veckor & Avslutade:** Veckosnitt, mål-streak, fördelning per veckodag och klockslag samt kurshistorik.
 - **Offline/lokalt först:** Funkar direkt i webbläsaren (`localStorage`) även innan Supabase kopplats in.
 
