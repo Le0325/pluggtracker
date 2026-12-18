@@ -271,6 +271,20 @@ drop policy if exists "members_select" on public.group_members;
 create policy "members_select" on public.group_members
   for select using (public.is_group_member(group_id));
 
+-- Rättigheter för inloggade användare (krävs utöver RLS i nya Supabase-projekt)
+grant usage on schema public to authenticated;
+grant select, insert, update on public.profiles to authenticated;
+grant select, insert, update, delete on public.tracker_state to authenticated;
+grant select, insert, update, delete on public.tracker_weeks to authenticated;
+grant select, insert, update on public.tracker_summary to authenticated;
+grant select on public.study_groups to authenticated;
+grant select on public.group_members to authenticated;
+grant execute on function public.create_study_group(text) to authenticated;
+grant execute on function public.join_group_by_code(text) to authenticated;
+grant execute on function public.leave_study_group(uuid) to authenticated;
+grant execute on function public.is_group_member(uuid) to authenticated;
+grant execute on function public.shares_group_with(uuid) to authenticated;
+
 -- Realtime för live-timers och gruppuppdateringar
 do $$
 begin
